@@ -1,8 +1,32 @@
 {
-  "id": "screenshot",
-  "name": "Codex++ 截图",
-  "version": "1.1.2",
+  "id": "dsh-screenshot",
+  "name": "截图框选",
+  "version": "1.3.6",
   "author": "codexartisan",
-  "repository": "https://github.com/codexartisan/codexpp-screenshot",
-  "description": "全屏框选、标注、写剪贴板并自动粘贴到输入框。"
+  "repository": "https://github.com/codexartisan/dsh-screenshot",
+  "description": "全屏框选截图，在编辑界面标注后作为附件放进 Codex 输入框，不自动发送。",
+  "icon": "icon.svg",
+  "engines": { "codexpp": 1 },
+  "renderer": ["codexpp/renderer.js"],
+  "settings": { "page": "codexpp/settings.html" },
+  "permissions": {
+    "routes": ["/diagnostics/log"]
+  },
+  "backend": {
+    "script": "codexpp/backend.mjs"
+  },
+  "config": {
+    "copyToClipboard": {
+      "type": "boolean",
+      "title": "退一步复制到剪贴板",
+      "description": "输入框没有接收图片附件时，把截图写进剪贴板让你自己粘贴。",
+      "default": true
+    },
+    "shortcut": {
+      "type": "string",
+      "title": "快捷键",
+      "description": "必须带修饰键，例如 Mod+Alt+A。留空则不注册快捷键。",
+      "default": "Mod+Alt+A"
+    }
+  }
 }

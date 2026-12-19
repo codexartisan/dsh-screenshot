@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-screenshot",
-  "version": "1.1.2",
+  "version": "1.3.6",
   "private": true,
   "type": "module",
   "description": "Screenshot capture and annotation for the DSH composer (port of codexpp-screenshot v1.1.0)",
@@ -17,7 +17,8 @@
     "icon.svg",
     "docs",
     "helper",
-    "codexpp.json"
+    "codexpp.json",
+    "codexpp"
   ],
   "engines": {
     "dsh": "^0.3.0-rc.4"

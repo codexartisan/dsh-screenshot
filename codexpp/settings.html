@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>截图框选</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0; padding: 14px 16px;
+    font: 13px/1.6 var(--codex-plus-font, system-ui, sans-serif);
+    color: var(--codex-plus-text, #242424);
+    background: transparent;
+  }
+  h1 { margin: 0 0 10px; font-size: 14px; font-weight: 600; }
+  p { margin: 0 0 10px; opacity: .78; }
+  label { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 8px; }
+  label span { flex: 1; }
+  input[type="text"] {
+    width: 150px; padding: 4px 8px; font: inherit;
+    color: inherit; background: var(--codex-plus-bg-elevated, #fff);
+    border: 1px solid var(--codex-plus-border, #ddd); border-radius: 6px;
+  }
+  .hint { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--codex-plus-border, #ddd);
+    background: var(--codex-plus-bg-elevated, #fff); opacity: .85; }
+  code { font-family: var(--codex-plus-font-mono, ui-monospace, monospace); }
+  #state { margin-top: 10px; font-size: 12px; opacity: .7; }
+</style>
+</head>
+<body>
+  <h1>截图框选</h1>
+  <p>框选屏幕任意区域，裁好的图片会作为附件放进 Codex 输入框，不会自动发送。</p>
+
+  <label><input type="checkbox" data-key="copyToClipboard"><span>输入框没接住图片时，退一步复制到剪贴板</span></label>
+  <label><span>快捷键</span><input type="text" data-key="shortcut" placeholder="Mod+Alt+A"></label>
+
+  <div class="hint">
+    点输入区「权限选择器」右边的相机按钮会先让你选方式：<b>截取屏幕</b> / <b>隐藏主窗口后截取</b>；
+    框选结束后会进入编辑界面，标注完点「✓ 确认」才放进输入框。
+    框选时按 <code>Esc</code>、框得太小（宽高不足 2 像素）、或在编辑界面点「✖ 取消」都算放弃。
+    另有斜杠命令 <code>/screenshot</code> 与上面的快捷键。改完快捷键需要点「热重载」才重新注册。
+  </div>
+  <div id="state">读取设置…</div>
+
+<script>
+  (function () {
+    var api = window.codexPlusManager;
+    var state = document.getElementById("state");
+    if (!api || !api.config) {
+      state.textContent = "此版本的 Codex++ 不支持在页面里改设置，请在拓展列表的「设置」里改。";
+      return;
+    }
+    var fields = Array.prototype.slice.call(document.querySelectorAll("[data-key]"));
+    function show(config) {
+      fields.forEach(function (field) {
+        var value = config ? config[field.getAttribute("data-key")] : undefined;
+        if (field.type === "checkbox") field.checked = value === true;
+        else field.value = value == null ? "" : String(value);
+      });
+      state.textContent = "";
+    }
+    api.config.get().then(show).catch(function (error) {
+      state.textContent = "读取设置失败：" + (error && error.message ? error.message : error);
+    });
+    function save() {
+      var values = {};
+      fields.forEach(function (field) {
+        var key = field.getAttribute("data-key");
+        values[key] = field.type === "checkbox" ? field.checked : field.value.trim();
+      });
+      api.config.set(values).then(function (next) {
+        state.textContent = "已保存。";
+        if (next) show(next);
+      }).catch(function (error) {
+        state.textContent = "保存失败：" + (error && error.message ? error.message : error);
+      });
+    }
+    fields.forEach(function (field) {
+      field.addEventListener("change", save);
+    });
+  })();
+</script>
+</body>
+</html>

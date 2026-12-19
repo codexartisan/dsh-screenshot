@@ -59,11 +59,9 @@
 - **失败不再笼统**：客户端把 helper/解码失败的具体原因并进 toast
   （`截图失败：…`），图片解码失败与 `img.width/height` 为 0 也各自给出可诊断文本，
   不再静默返回。
-- `codexpp.json` 现在只是 helper 契约版本（只有 `version` 被 `index.js` 与
-  `helper/host.mjs` 读取，用于上面的版本守卫）；原版遗留且 DSH 运行时不读取的
-  `engines` / `renderer` / `backend` / `launch` 字段已删除（本目录里也没有对应的
-  `renderer.js`、`backend/main.mjs`、`launch/*.mjs`）。`version` 提到 `1.1.1`：
-  正在运行的旧 helper 会在下次 recomposition 时被版本守卫替换掉。
+- `codexpp.json` 在 1.1.x 里只是 helper 契约版本（只有 `version` 被 `index.js` 与
+  `helper/host.mjs` 读取，用于上面的版本守卫）；1.2.0 起它同时是 Codex++ 的拓展清单
+  （见文末「Codex++ 适配」）。DSH 侧只读 `version`，因此新增字段不影响 DSH 加载。
 - `package.json` 声明 `engines.dsh: ^0.3.0-rc.4`（对齐当前运行版本），并把
   `dsh.client.inject` 从 `[]` 补成 `["@deepseek-ai/dsh-client-ui-conversation"]`
   ——槽位 `conversation.input.left` 由该 Client 包提供，与官方模板写法一致。
@@ -109,4 +107,62 @@
 修复后实测（同一探测方法）：遮罩出现时 `fg=OVERLAY`、遮罩上方可见窗口数 0、
 `WindowFromPoint(Harness 窗口中心)` 返回遮罩；人为把 Harness 窗口抬成 topmost 压到遮罩之上后，
 Z 序在 **约 64 ms** 内夺回（修复前 >360 ms）。取消语义（Esc、矩形宽高 < 2 → `cancel`、
-`FormClosing` → `cancel`）与标注视图流程均未改动。
+  `FormClosing` → `cancel`）与标注视图流程均未改动。
+
+## Codex++ 适配（1.3.0）
+
+本目录同时是一个 Codex++ 拓展包：`codexpp.json` 提供清单，`codexpp/` 下是新增的
+Codex++ 适配层，DSH 形态（`index.js` / `client.js` / `cordis.patch.yml` / `locale` /
+`icon.svg` / `helper`）一律不动。
+
+| 文件 | 作用 |
+| --- | --- |
+| `codexpp.json` | Codex++ 清单：`id` / `name` / `version` / `description` / `icon` / `engines.codexpp` / `renderer` / `settings.page` / `permissions.routes` / `backend` / `config` |
+| `codexpp/renderer.js` | 注入 Codex 渲染进程：注册输入区按钮、`/screenshot` 命令、快捷键；把后端取回的 PNG 用合成 `paste` 事件放进输入框 |
+| `codexpp/backend.mjs` | 常驻后台：拉起 `helper/selector.ps1` 选区遮罩，沿用它的 `READY` / `RESULT` 协议，读回 `%TEMP%\wb-shot-crop-*.png` 后**立即删除**，再分块交给页面 |
+| `codexpp/settings.html` | 拓展设置页（开关 / 快捷键），用 `window.codexPlusManager.config` 读写 |
+
+原生选区实现没有第二份：Codex++ 后台直接复用 DSH 版同一个 `helper/selector.ps1`，
+因此 1.1.2 修好的「遮罩抢前台 / Z 序守护」在 Codex 侧同样生效。
+
+### 与 DSH 形态的差异
+
+- **触发入口**：DSH 用输入框左侧相机按钮 + `/screenshot` 命令；Codex 侧用 Codex++ 的
+  `ctx.registerComposerAction` / `ctx.registerCommand` / `ctx.registerShortcut`，
+  不往 Codex 的 DOM 里塞节点（Codex 的类名带构建哈希，自己挂按钮会随发版失效）。
+- **落图方式**：DSH 版框选后进入标注视图再 `paste`；Codex 侧 Codex++ 没有对应插槽，
+  因此裁好的图**直接**作为附件放进输入框（不自动发送），标注视图只在 DSH 侧可用。
+- **进程模型**：DSH 由宿主经 HTTP（`127.0.0.1:39876`）转发；Codex++ 由常驻后台直接
+  `spawn` PowerShell，页面通过 `ctx.backend.call` 分块取图。
+
+### 安全降级
+
+`renderer.js` 外层判断 `codexPlus.extension` 是否存在，内层对每个注册项单独
+`try/catch`：缺少 `ctx.backend`、`ctx.toast`、`ctx.registerShortcut` 或某个 API 改签名时，
+只少一个入口并留一条 `console.warn`，不向 Codex 页面抛错。后端在非 Windows 平台直接
+返回 `unsupported`；`%TEMP%` 文件读失败或 worker 提前退出时返回 `helper` 错误码，
+页面翻译成中文提示。
+
+### 未覆盖的部分
+
+### 1.3.0 的变化（对齐 DSH 交互）
+
+- **按钮位置**：从 Codex++ 的 composer 动作槽改到自己插入输入区底部，插在「权限选择器」
+  右边，尺寸与配色沿用周边按钮（`--size-token-button-composer` / `--color-text-tertiary`）。
+  定位靠文案与 aria-label 认权限档位（完全访问 / 只读 / 自动…），找不到就什么都不做，
+  并退回 `/screenshot` 命令与快捷键，不抛错。
+- **两种截图方式**：点按钮先弹菜单「截取屏幕 / 隐藏主窗口后截取」（与 DSH 同一套文案），
+  隐藏方式对应 `selector.ps1` 的 `capture <id> hide`。清单里原来的 `hideWindow` 配置项已删除。
+- **编辑界面**：框选结束后不再直接进输入框，先打开与 DSH `showAnnotator` 同一套的编辑界面
+  （80% 缩放居中、蓝框 + 原始像素尺寸、矩形/圆/箭头/画笔/文字 + 5 色、确认导出整张图并
+  按 `1/scale` 换算标注、Esc 与点图外取消），点「✓ 确认」才把图放进输入框。
+- 未移植的只剩 DSH 端的标注「撤销/重做」类快捷键（DSH 侧也没有），以及多轮上下文选择。
+
+### 1.3.1
+
+- **菜单收起**：菜单项的 `pointerdown` 与 `click` 都先 `closeMenu()` 再起流程，
+  `capture()` 开头也再收一次；点菜单外、按 Esc 的关闭逻辑保持不变。
+- **启动加速**：后台在工厂初始化时就把 `selector.ps1` 拉起来，页面装载与每次打开菜单
+  都会调 `warmup`（幂等），worker 空闲回收时间从 120 s 放宽到 600 s；结果轮询
+  500 ms → 200 ms。冷启动（约 1.7 s 的 PowerShell + Add-Type）不再落在点击之后。
+  `selector.ps1` 未改动，DSH 侧行为不变。
