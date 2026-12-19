@@ -1,0 +1,41 @@
+# 依赖与构建产物
+node_modules/
+dist/
+out/
+build/
+coverage/
+
+# 运行时临时产物
+.tmp/
+tmp/
+temp/
+cache/
+*.tmp
+*.bak
+*.orig
+*.log
+logs/
+npm-debug.log*
+yarn-error.log*
+*.local
+
+# 截图 helper 的临时裁切输出（正常写在 %TEMP%，这里兜底）
+wb-shot-crop-*
+wb-shot-*
+screenshots/
+shots/
+*.captured.png
+
+# 环境与本地配置
+.env
+.env.*
+!.env.example
+
+# 编辑器 / 系统垃圾
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+ehthumbs.db
+$RECYCLE.BIN/

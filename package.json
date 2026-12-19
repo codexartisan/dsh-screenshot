@@ -1,0 +1,35 @@
+{
+  "name": "@local/dsh-screenshot",
+  "version": "1.1.2",
+  "private": true,
+  "type": "module",
+  "description": "Screenshot capture and annotation for the DSH composer (port of codexpp-screenshot v1.1.0)",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "locale",
+    "icon.svg",
+    "docs",
+    "helper",
+    "codexpp.json"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}
