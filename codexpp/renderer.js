@@ -38,6 +38,9 @@ if (typeof codexPlus === "object" && codexPlus && typeof codexPlus.extension ===
     const PERMISSION_LABELS = /^(完全访问|自动|只读|只读访问|按需批准|工作区写入|Full access|Auto|Read only|Ask first|Workspace write)$/i;
     // 麦克风按钮：插件的三个图标要排成「麦克风 → 截图 → 增强」，所以先认它。
     const MIC_LABEL = /语音|麦克风|录音|听写|voice|microphone|\bmic\b|dictation|speech/i;
+    // 提示词增强插件的触发节点属性：定位锚点时必须把它当成普通节点排除，
+    // 否则两个插件互相当锚点会形成相互依赖，谁先挂错位置另一个就跟着错。
+    const ENHANCER_ATTR = "data-dsh-prompt-enhancer-trigger";
 
     let pending = false;
     let disposed = false;
@@ -45,6 +48,7 @@ if (typeof codexPlus === "object" && codexPlus && typeof codexPlus.extension ===
     let triggerNode = null;
     let fallbackTimer = null;
     let fallbackInstalled = false;
+    let readyRetryTimer = null;
     let warmed = false;
     let picking = false;
 
@@ -94,13 +98,40 @@ if (typeof codexPlus === "object" && codexPlus && typeof codexPlus.extension ===
       return rect.width > 0 && rect.height > 0;
     }
 
+    // 输入区工具行的合法搜索范围：必须先找到编辑器并回到 composer 容器。
+    // 找不到编辑器就返回 null——绝不退回 document 全局搜索，否则会把
+    // 「麦克风/权限」认到界面其他区域的同名按钮上，插件就被挂到完全无关的位置。
+    function composerScope() {
+      const editor = findEditor();
+      if (!editor) return null;
+      return editor.closest("[data-codex-composer-root], [data-composer-card], form") || null;
+    }
+
+    // composer 是否真正渲染完成（实测结构：ProseMirror 编辑器位于
+    // [data-codex-composer-root] 内）。启动早期两者都不存在，此时必须等待，
+    // 不能做锚点匹配，更不能走兜底动作槽——那是挂错位置的根源。
+    function composerReady() {
+      return !!(findEditor() && document.querySelector("[data-codex-composer-root]"));
+    }
+
+    // 插件自己的节点（含另一个插件的）不能充当锚点：两个插件互为锚点会
+    // 相互跟随错误位置，且热重载留下的孤儿节点会被反复选中。
+    function isOwnOrSiblingTrigger(node) {
+      return node.hasAttribute(TRIGGER_ATTR) || node.hasAttribute(ENHANCER_ATTR);
+    }
+
     // ---- 定位：权限选择器 ----
     // 输入区底部那一排按钮里，文案是权限档位（完全访问 / 只读 / 自动…）或
     // aria-label 提到权限的那个，就是锚点。
     function findPermissionButton() {
-      const editor = findEditor();
-      const scope = editor?.closest("[data-codex-composer-root], [data-composer-card], form") || document;
-      const buttons = [...scope.querySelectorAll("button")].filter(visible);
+      const scope = composerScope();
+      if (!scope) return null;
+      // 实测（CDP）：权限按钮是 button[data-composer-navigation-target="permissions"]，
+      // aria-label=「更改权限」，可见文案是档位名（完全访问/只读/自动…）。
+      const byNav = scope.querySelector('button[data-composer-navigation-target="permissions"]');
+      if (byNav && visible(byNav)) return byNav;
+      const buttons = [...scope.querySelectorAll("button")]
+        .filter((button) => visible(button) && !isOwnOrSiblingTrigger(button));
       const byText = buttons.find((button) => {
         const text = (button.innerText || button.textContent || "").trim();
         return text && PERMISSION_LABELS.test(text);
@@ -113,9 +144,15 @@ if (typeof codexPlus === "object" && codexPlus && typeof codexPlus.extension ===
     }
 
     function findMicButton() {
-      const editor = findEditor();
-      const scope = editor?.closest("[data-codex-composer-root], [data-composer-card], form") || document;
-      const buttons = [...scope.querySelectorAll("button")].filter(visible);
+      const scope = composerScope();
+      if (!scope) return null;
+      // 实测（CDP）：麦克风是 Codex++ 内建听写按钮 button[data-dictation-action]，
+      // 位于 .codex-plus-dictation-controls 内（该容器是 .ComposerLayoutFooter 的
+      // 直接子节点）。属性匹配 100% 可靠，文案正则只作改版兜底。
+      const byDictation = scope.querySelector("button[data-dictation-action]");
+      if (byDictation && visible(byDictation) && !isOwnOrSiblingTrigger(byDictation)) return byDictation;
+      const buttons = [...scope.querySelectorAll("button")]
+        .filter((button) => visible(button) && !isOwnOrSiblingTrigger(button));
       const byLabel = buttons.find((button) => {
         const label = button.getAttribute("aria-label") || button.getAttribute("title") || "";
         return MIC_LABEL.test(label);
@@ -151,8 +188,24 @@ if (typeof codexPlus === "object" && codexPlus && typeof codexPlus.extension ===
       }
     }
 
+    // 挂载几何校验：节点即便真的排在锚点后面，也可能因为锚点本身认错而
+    // 落在另一行/另一个工具栏里。横向紧贴锚点右侧、纵向同行才算挂对。
+    function mountedBeside(node, anchor) {
+      if (!node.isConnected || !anchor.isConnected) return false;
+      const a = anchor.getBoundingClientRect();
+      const n = node.getBoundingClientRect();
+      if (a.width === 0 || n.width === 0) return false;
+      return Math.abs(n.top - a.top) <= 48 && Math.abs(n.left - a.right) <= 96;
+    }
+
     function mountTrigger() {
       if (disposed) return;
+      // 启动早期 composer 还没渲染：什么都不做——不撤节点、不闪烁、不走兜底。
+      // 持续等待由 readyRetryTimer / ctx.onScan 驱动，直到 composerReady()。
+      if (!composerReady()) {
+        startReadyRetry();
+        return;
+      }
       // 兜底动作槽已经占位了：绝不再插 DOM 按钮。
       // registerComposerAction 没有反注册接口，两边都渲染就会变成两份图标。
       if (fallbackInstalled) {
@@ -162,12 +215,15 @@ if (typeof codexPlus === "object" && codexPlus && typeof codexPlus.extension ===
       // 优先紧跟麦克风按钮（麦克风 → 截图 → 提示词增强）；认不到再退回权限选择器。
       const anchor = findMicButton() || findPermissionButton();
       if (!anchor || !anchor.parentElement) {
-        // 找不到锚点就撤掉自己的节点，等下一次界面变化再试。
+        // composer 还没渲染出来（编辑器都找不到）时不动已有节点：可能是
+        // 界面短暂重建，撤了再挂反而闪烁；节点已不在文档里才走兜底。
+        if (triggerNode && triggerNode.isConnected) return;
         removeTrigger();
         scheduleFallback();
         return;
       }
-      if (triggerNode && triggerNode.isConnected && triggerNode.previousElementSibling === anchor) {
+      if (triggerNode && triggerNode.isConnected && triggerNode.previousElementSibling === anchor &&
+          mountedBeside(triggerNode, anchor)) {
         sweepStrayTriggers(triggerNode);
         return;
       }
@@ -195,6 +251,26 @@ if (typeof codexPlus === "object" && codexPlus && typeof codexPlus.extension ===
       triggerNode = button;
       cancelFallbackTimer();        // DOM 按钮已就位，兜底不必再注册
       sweepStrayTriggers(button);   // 清掉任何残留的第二份
+    }
+
+    // composer 未就绪期间的等待循环：每 500ms 试一次挂载，挂好或插件卸载即停。
+    // 只等待，不降级——兜底动作槽只在 composer 就绪但锚点长期缺失时才允许。
+    function startReadyRetry() {
+      if (readyRetryTimer || fallbackInstalled || disposed) return;
+      readyRetryTimer = window.setInterval(() => {
+        if (disposed || fallbackInstalled) { stopReadyRetry(); return; }
+        if (composerReady()) {
+          stopReadyRetry();
+          mountTrigger();
+        }
+      }, 500);
+    }
+
+    function stopReadyRetry() {
+      if (readyRetryTimer) {
+        window.clearInterval(readyRetryTimer);
+        readyRetryTimer = null;
+      }
     }
 
     // ---- 菜单：两种截图方式 ----
@@ -305,14 +381,19 @@ if (typeof codexPlus === "object" && codexPlus && typeof codexPlus.extension ===
       node.firstElementChild?.focus({ preventScroll: true });
     }
 
-    // 认不到权限选择器（Codex 改版）时，过几秒退回 Codex++ 的动作槽，
-    // 保证入口不会整个消失。注册前最后再试一次锚点（页面刷新后 composer
-    // 常晚于 3 秒才渲染），命中就挂 DOM 按钮并放弃动作槽。
+    // 只有 composer 已就绪、但锚点长期认不到（Codex 改版）才退回 Codex++ 的
+    // 动作槽。composer 没渲染出来时永远不降级——3 秒兜底是挂错位置的根源，
+    // 现在改为 20 秒宽限且注册前最后一刻仍会先试挂载。
     function scheduleFallback() {
       if (fallbackTimer || fallbackInstalled || triggerNode || disposed) return;
       fallbackTimer = window.setTimeout(() => {
         fallbackTimer = null;
         if (disposed || triggerNode) return;
+        // 兜底前最后一道闸：composer 若还没就绪，继续等待而不是降级。
+        if (!composerReady()) {
+          startReadyRetry();
+          return;
+        }
         const anchor = findMicButton() || findPermissionButton();
         if (anchor && anchor.parentElement) {
           mountTrigger();
@@ -329,7 +410,7 @@ if (typeof codexPlus === "object" && codexPlus && typeof codexPlus.extension ===
         } catch (error) {
           fail(error);
         }
-      }, 3000);
+      }, 20000);
     }
 
     // ---- 抓图：后端 + 分块取回 ----
@@ -843,6 +924,7 @@ if (typeof codexPlus === "object" && codexPlus && typeof codexPlus.extension ===
       warmupBackend();
       return () => {
         disposed = true;
+        stopReadyRetry();
         if (fallbackTimer) {
           window.clearTimeout(fallbackTimer);
           fallbackTimer = null;

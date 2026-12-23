@@ -26,6 +26,7 @@ public static class WbNative {
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 }
 
 public static class WbStdin {
@@ -104,6 +105,15 @@ function Ensure-OverlayForeground {
   $hwnd = $script:form.Handle
   $fg = [WbNative]::GetForegroundWindow()
   if ($fg -eq $hwnd) { return }
+  # Windows 前台锁会间歇性拒绝 SetForegroundWindow：是否放行取决于「最后一次
+  # 真实输入落在哪个进程」。被拒时遮罩抢不到前台，Codex/Harness 窗口保持
+  # 高亮，用户在遮罩区域内的第一次按下会被系统当成「点击激活」，框选开始不了
+  # ——这就是截图偶发失败（窗口处于高亮状态无法截图）的根源。合成一次 ALT
+  # 按下/抬起（KEYEVENTF_KEYUP 只松键，不注入方向）会让系统认为本进程刚
+  # 收过输入，前台锁随之放行；这是 LockSetForegroundWindow 时代以来广为人
+  # 且无副作用的绕过手段。
+  [WbNative]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+  [WbNative]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
   $pidValue = 0
   $fgThread = [WbNative]::GetWindowThreadProcessId($fg, [ref]$pidValue)
   $myThread = [WbNative]::GetCurrentThreadId()
@@ -116,6 +126,23 @@ function Ensure-OverlayForeground {
   [void][WbNative]::SetForegroundWindow($hwnd)
   [void][WbNative]::SetActiveWindow($hwnd)
   if ($attached) { [void][WbNative]::AttachThreadInput($myThread, $fgThread, $false) }
+  # AttachThreadInput 本身也可能失败（前台线程正忙），一次失败不代表永远失败。
+  # 这里做有界重试：最多 12 次、每次间隔 15 ms，确认拿到前台才收手。
+  $attempts = 0
+  while ((([WbNative]::GetForegroundWindow()) -ne $hwnd) -and ($attempts -lt 12)) {
+    $attempts += 1
+    Start-Sleep -Milliseconds 15
+    $fg = [WbNative]::GetForegroundWindow()
+    $pidValue = 0
+    $fgThread = [WbNative]::GetWindowThreadProcessId($fg, [ref]$pidValue)
+    $attached = $false
+    if ($fgThread -ne 0 -and $fgThread -ne $myThread) {
+      $attached = [WbNative]::AttachThreadInput($myThread, $fgThread, $true)
+    }
+    [void][WbNative]::BringWindowToTop($hwnd)
+    [void][WbNative]::SetForegroundWindow($hwnd)
+    if ($attached) { [void][WbNative]::AttachThreadInput($myThread, $fgThread, $false) }
+  }
 }
 
 function Restore-PreviousForeground {
